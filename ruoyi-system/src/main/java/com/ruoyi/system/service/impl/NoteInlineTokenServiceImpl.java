@@ -24,7 +24,6 @@ import org.jsoup.nodes.Element;
 import org.jsoup.nodes.TextNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.URLDecoder;
@@ -85,20 +84,23 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
     private static final String P_ID = "id";
     private static final String P_TITLE = "title";
 
-    @Autowired
-    private NoteDwtableMapper noteDwtableMapper;
+    private final NoteDwtableMapper noteDwtableMapper;
+    private final NoteNoteMapper noteNoteMapper;
+    private final NoteRecordMapper noteRecordMapper;
+    private final NoteNotelinkMapper noteNotelinkMapper;
+    private final NoteDwtableItemMapper noteDwtableItemMapper;
 
-    @Autowired
-    private NoteNoteMapper noteNoteMapper;
-
-    @Autowired
-    private NoteRecordMapper noteRecordMapper;
-
-    @Autowired
-    private NoteNotelinkMapper noteNotelinkMapper;
-
-    @Autowired
-    private NoteDwtableItemMapper noteDwtableItemMapper;
+    public NoteInlineTokenServiceImpl(NoteDwtableMapper noteDwtableMapper,
+                                      NoteNoteMapper noteNoteMapper,
+                                      NoteRecordMapper noteRecordMapper,
+                                      NoteNotelinkMapper noteNotelinkMapper,
+                                      NoteDwtableItemMapper noteDwtableItemMapper) {
+        this.noteDwtableMapper = noteDwtableMapper;
+        this.noteNoteMapper = noteNoteMapper;
+        this.noteRecordMapper = noteRecordMapper;
+        this.noteNotelinkMapper = noteNotelinkMapper;
+        this.noteDwtableItemMapper = noteDwtableItemMapper;
+    }
 
     // ============ serialize（导出侧） ============
 
@@ -239,9 +241,9 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
         try {
             long tableIdVal = Long.parseLong(tableId);
             String title = tableTitleCache.get(tableIdVal);
-            if (title == null && noteDwtableMapper != null) {
+            if (title == null) {
                 NoteDwtable table = noteDwtableMapper.selectNoteDwtableById(tableIdVal);
-                if (table != null && table.getNoteId() != null && noteNoteMapper != null) {
+                if (table != null && table.getNoteId() != null) {
                     NoteNote note = noteNoteMapper.selectNoteNoteById(table.getNoteId());
                     title = note != null ? note.getTitle() : null;
                 }
@@ -255,7 +257,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
             return;
         }
         String recordId = token.getPayloadValue(P_RECORD);
-        if (recordId != null && !recordId.isEmpty() && noteRecordMapper != null) {
+        if (recordId != null && !recordId.isEmpty()) {
             try {
                 long recordIdVal = Long.parseLong(recordId);
                 String name = recordNameCache.get(recordIdVal);
@@ -309,25 +311,52 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
 
     /** 扫描文本中的 URI 令牌（跳过反斜杠逃逸的字面出现） */
     private void collectUriTokens(String rawText, List<NoteInlineToken> tokens) {
-        String text = org.jsoup.parser.Parser.unescapeEntities(rawText, false);
-        Matcher matcher = URI_TOKEN_PATTERN.matcher(text);
-        while (matcher.find()) {
-            // 令牌起点前一个字符是未转义的反斜杠 → 字面逃逸，跳过
-            int start = matcher.start();
-            if (start > 0 && text.charAt(start - 1) == '\\' && !isEscapedBackslash(text, start - 1)) {
+        for (UriTokenMatch match : scanUriTokens(rawText)) {
+            if (match.literalEscaped) {
                 continue;
             }
-            String readable = unescapeReadable(matcher.group(1));
-            String type = matcher.group(2);
-            String query = matcher.group(3);
-
-            NoteInlineToken token = new NoteInlineToken(type, new LinkedHashMap<>(), readable);
-            if (!parseQuery(token, query)) {
+            NoteInlineToken token = new NoteInlineToken(match.type, new LinkedHashMap<>(), match.readable);
+            if (!parseQuery(token, match.query)) {
                 // 畸形 query：载荷置空，type 保留原文，交由 rebuild 降级+报告
                 token.setPayload(new LinkedHashMap<>());
             }
             tokens.add(token);
         }
+    }
+
+    /**
+     * 共享令牌扫描（parse 与 rebuild 双路径唯一入口）：
+     * 实体反转义 → 正则扫描 → 字面逃逸判定 → 载荷预解析。
+     */
+    private List<UriTokenMatch> scanUriTokens(String rawText) {
+        String text = org.jsoup.parser.Parser.unescapeEntities(rawText, false);
+        Matcher matcher = URI_TOKEN_PATTERN.matcher(text);
+        List<UriTokenMatch> matches = new ArrayList<>();
+        while (matcher.find()) {
+            UriTokenMatch match = new UriTokenMatch();
+            match.tokenText = matcher.group(0);
+            match.readable = unescapeReadable(matcher.group(1));
+            match.type = matcher.group(2);
+            match.query = matcher.group(3);
+            match.start = matcher.start();
+            match.end = matcher.end();
+            match.literalEscaped = match.start > 0
+                    && text.charAt(match.start - 1) == '\\'
+                    && !isEscapedBackslash(text, match.start - 1);
+            matches.add(match);
+        }
+        return matches;
+    }
+
+    /** URI 令牌扫描的中间结果（parse 与 rebuild 共用） */
+    private static class UriTokenMatch {
+        String tokenText;
+        String readable;
+        String type;
+        String query;
+        int start;
+        int end;
+        boolean literalEscaped;
     }
 
 
@@ -393,12 +422,42 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
         // 入口一：HTML 锚点（含存量形态）——Jsoup 层原地改写或降级
         if (text.contains(SEMANTIC_MARKER) || text.contains(PAGE_ANCHOR_MARKER)) {
             text = rebuildHtmlAnchors(text, currentNoteId, currentBlockId, ctx,
-                    tableNoteIdCache, itemCache, fallbackCache, reports);
+                    tableNoteIdCache, itemCache, fallbackCache, new HashSet<>(), reports);
         }
         // 入口二：URI 令牌——字符串层替换（成功还原为锚点元素，失败降级为纯文本）
         if (text.contains(URI_TOKEN_MARKER)) {
             text = rebuildUriTokens(text, currentNoteId, currentBlockId, ctx,
-                    tableNoteIdCache, itemCache, fallbackCache, reports);
+                    tableNoteIdCache, itemCache, fallbackCache, new HashSet<>(), reports);
+        }
+        return new NoteInlineTokenRebuildResult(text, reports);
+    }
+
+    @Override
+    public NoteInlineTokenRebuildResult rebuild(String text, Long currentNoteId, Long currentBlockId,
+                                                NoteInlineTokenMapping mapping, Set<String> seenPageAnchorIds) {
+        BackupLockUtil.checkNotLocked();
+        NoteInlineTokenMapping ctx = mapping != null ? mapping : new NoteInlineTokenMapping();
+        List<NoteInlineTokenReportEntry> reports = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            return new NoteInlineTokenRebuildResult(text, reports);
+        }
+        if (!text.contains(SEMANTIC_MARKER) && !text.contains(PAGE_ANCHOR_MARKER)
+                && !text.contains(URI_TOKEN_MARKER)) {
+            return new NoteInlineTokenRebuildResult(text, reports);
+        }
+
+        Map<Long, Long> tableNoteIdCache = new LinkedHashMap<>();
+        Map<String, NoteDwtableItem> itemCache = new LinkedHashMap<>();
+        Map<String, SemanticResolution> fallbackCache = new LinkedHashMap<>();
+        Set<String> pageAnchorIds = seenPageAnchorIds != null ? seenPageAnchorIds : new HashSet<>();
+
+        if (text.contains(SEMANTIC_MARKER) || text.contains(PAGE_ANCHOR_MARKER)) {
+            text = rebuildHtmlAnchors(text, currentNoteId, currentBlockId, ctx,
+                    tableNoteIdCache, itemCache, fallbackCache, pageAnchorIds, reports);
+        }
+        if (text.contains(URI_TOKEN_MARKER)) {
+            text = rebuildUriTokens(text, currentNoteId, currentBlockId, ctx,
+                    tableNoteIdCache, itemCache, fallbackCache, pageAnchorIds, reports);
         }
         return new NoteInlineTokenRebuildResult(text, reports);
     }
@@ -409,6 +468,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
                                       Map<Long, Long> tableNoteIdCache,
                                       Map<String, NoteDwtableItem> itemCache,
                                       Map<String, SemanticResolution> fallbackCache,
+                                      Set<String> seenPageAnchorIds,
                                       List<NoteInlineTokenReportEntry> reports) {
         Document doc = Jsoup.parse(text);
         doc.outputSettings().prettyPrint(false);
@@ -449,14 +509,13 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
             addSemanticResolutionReport(reports, currentBlockId, token.getSourceHtml(), r);
         }
         // 页面导航锚点：空 id 与同页 id 冲突检测，降级为纯文本（报告为全量处置清单）
-        Set<String> seenIds = new HashSet<>();
         for (Element pageAnchor : doc.select(PAGE_ANCHOR_SELECTOR)) {
             String id = pageAnchor.id();
             if (id == null || id.isEmpty()) {
                 pageAnchor.replaceWith(new TextNode(pageAnchor.text()));
                 reports.add(new NoteInlineTokenReportEntry(currentBlockId, pageAnchor.outerHtml(),
                         "页内锚点缺 id", NoteInlineTokenReportEntry.ACTION_DEGRADED));
-            } else if (!seenIds.add(id)) {
+            } else if (!seenPageAnchorIds.add(id)) {
                 pageAnchor.replaceWith(new TextNode(pageAnchor.text()));
                 reports.add(new NoteInlineTokenReportEntry(currentBlockId, pageAnchor.outerHtml(),
                         "页内锚点 id 冲突: " + id, NoteInlineTokenReportEntry.ACTION_DEGRADED));
@@ -478,24 +537,22 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
                                     Map<Long, Long> tableNoteIdCache,
                                     Map<String, NoteDwtableItem> itemCache,
                                     Map<String, SemanticResolution> fallbackCache,
+                                    Set<String> seenPageAnchorIds,
                                     List<NoteInlineTokenReportEntry> reports) {
         String unescaped = org.jsoup.parser.Parser.unescapeEntities(text, false);
-        Matcher matcher = URI_TOKEN_PATTERN.matcher(unescaped);
         StringBuilder sb = new StringBuilder();
         int lastEnd = 0;
-        Set<String> seenPageAnchorIds = new HashSet<>();
-        while (matcher.find()) {
-            int start = matcher.start();
-            if (start > 0 && unescaped.charAt(start - 1) == '\\'
-                    && !isEscapedBackslash(unescaped, start - 1)) {
+        for (UriTokenMatch match : scanUriTokens(text)) {
+            if (match.literalEscaped) {
                 // 字面逃逸：保留原文（含反斜杠，由调用方决定是否还原显示）
                 continue;
             }
-            String readable = unescapeReadable(matcher.group(1));
-            String type = matcher.group(2);
-            String tokenText = matcher.group(0);
+            int start = match.start;
+            String readable = match.readable;
+            String type = match.type;
+            String tokenText = match.tokenText;
             NoteInlineToken token = new NoteInlineToken(type, new LinkedHashMap<>(), readable);
-            boolean wellFormed = parseQuery(token, matcher.group(3));
+            boolean wellFormed = parseQuery(token, match.query);
             String replacement;
             if (!wellFormed) {
                 replacement = readable;
@@ -531,7 +588,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
                         "未知令牌类型: " + type, NoteInlineTokenReportEntry.ACTION_DEGRADED));
             }
             sb.append(escapeHtmlEntities(unescaped.substring(lastEnd, start))).append(replacement);
-            lastEnd = matcher.end();
+            lastEnd = match.end;
         }
         sb.append(escapeHtmlEntities(unescaped.substring(lastEnd)));
         return sb.toString();
@@ -585,10 +642,6 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
                         : "ID 不可解析且令牌缺记录名（n）";
                 return r;
             }
-            if (noteNoteMapper == null || noteDwtableMapper == null || noteRecordMapper == null) {
-                r.failure = "mapper 未注入，无法执行名称回退";
-                return r;
-            }
             String fallbackKey = t + "\u0000" + n;
             SemanticResolution cached = fallbackCache.get(fallbackKey);
             if (cached != null) {
@@ -613,7 +666,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
         r.linkNoteId = resolveTableNoteId(r.tableId, tableNoteIdCache);
         // linkItemId 派生：同实例路径经 NoteDwtableItem 按 (columnId, recordId) 查询；
         // 跨实例回退解析不出列时保持为空（RELOCATED 条目注明列/单元格未重连）
-        if (r.columnId != null && noteDwtableItemMapper != null) {
+        if (r.columnId != null) {
             String itemKey = r.tableId + ":" + r.recordId + ":" + r.columnId;
             NoteDwtableItem item = itemCache.get(itemKey);
             if (item == null) {
@@ -756,7 +809,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
             return null;
         }
         Long noteId = cache.get(tableId);
-        if (noteId == null && noteDwtableMapper != null) {
+        if (noteId == null) {
             NoteDwtable table = noteDwtableMapper.selectNoteDwtableById(tableId);
             noteId = table != null ? table.getNoteId() : null;
             cache.put(tableId, noteId);

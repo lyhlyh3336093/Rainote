@@ -65,4 +65,12 @@ public interface NoteInlineTokenService {
      */
     NoteInlineTokenRebuildResult rebuild(String text, Long currentNoteId, Long currentBlockId,
                                          NoteInlineTokenMapping mapping);
+
+    /**
+     * 重建（跨块去重变体）：链路逐块调用时传入笔记级已用页内锚点 id 集合，
+     * 使页面导航锚点的 id 冲突检测跨块生效（同笔记内重复 id 均降级报告）。
+     * 调用方在块间复用同一集合；不关心跨块去重时用 4 参重载。
+     */
+    NoteInlineTokenRebuildResult rebuild(String text, Long currentNoteId, Long currentBlockId,
+                                         NoteInlineTokenMapping mapping, java.util.Set<String> seenPageAnchorIds);
 }

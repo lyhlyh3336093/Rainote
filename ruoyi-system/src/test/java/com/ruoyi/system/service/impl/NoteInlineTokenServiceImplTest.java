@@ -24,7 +24,14 @@ class NoteInlineTokenServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        service = new NoteInlineTokenServiceImpl();
+        // 构造器注入 + 无桩 mock：DB 依赖默认返回 null（t/n 富化省略、名称回退不可用），
+        // 与纯文本单元测试场景一致
+        service = new NoteInlineTokenServiceImpl(
+                org.mockito.Mockito.mock(com.ruoyi.system.mapper.NoteDwtableMapper.class),
+                org.mockito.Mockito.mock(com.ruoyi.system.mapper.NoteNoteMapper.class),
+                org.mockito.Mockito.mock(com.ruoyi.system.mapper.NoteRecordMapper.class),
+                org.mockito.Mockito.mock(com.ruoyi.system.mapper.NoteNotelinkMapper.class),
+                org.mockito.Mockito.mock(com.ruoyi.system.mapper.NoteDwtableItemMapper.class));
     }
 
     // ============ U1 serialize：semantic 转写 ============

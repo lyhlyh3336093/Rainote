@@ -3,6 +3,7 @@ package com.ruoyi.system.service.impl;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.system.domain.NoteDwtable;
 import com.ruoyi.system.domain.NoteDwtableItem;
+import com.ruoyi.system.domain.NoteInlineToken;
 import com.ruoyi.system.domain.NoteInlineTokenMapping;
 import com.ruoyi.system.domain.NoteInlineTokenReportEntry;
 import com.ruoyi.system.domain.NoteInlineTokenRebuildResult;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -59,12 +59,13 @@ class NoteInlineTokenRebuildTest {
     @Mock
     private NoteDwtableItemMapper noteDwtableItemMapper;
 
-    @InjectMocks
     private NoteInlineTokenServiceImpl service;
 
     @BeforeEach
     void setUp() {
         BackupLockUtil.releaseLock();
+        service = new NoteInlineTokenServiceImpl(noteDwtableMapper, noteNoteMapper,
+                noteRecordMapper, noteNotelinkMapper, noteDwtableItemMapper);
     }
 
     @AfterEach
@@ -453,5 +454,80 @@ class NoteInlineTokenRebuildTest {
         ArgumentCaptor<NoteNotelink> captor = ArgumentCaptor.forClass(NoteNotelink.class);
         verify(noteNotelinkMapper).updateNoteNotelinkCoordinates(captor.capture());
         assertEquals(420L, captor.getValue().getLinkRecordId());
+    }
+
+    /** 降级原因分支：t 存在但 n 缺失 → 显式降级（不再退化为全表唯一命中） */
+    @Test
+    void testRebuild_nameFallback_missingRecordName_degrades() {
+        NoteNote note = new NoteNote();
+        note.setId(2L);
+        note.setTitle("笔记X");
+        when(noteNoteMapper.selectNoteNoteList(any(NoteNote.class)))
+                .thenReturn(Collections.singletonList(note));
+        NoteDwtable table = new NoteDwtable();
+        table.setId(30L);
+        table.setNoteId(2L);
+        when(noteDwtableMapper.selectNoteDwtableList(any())).thenReturn(Collections.singletonList(table));
+
+        String tokenText = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42"
+                + "&t=%E7%AC%94%E8%AE%B0X)";
+        NoteInlineTokenRebuildResult result = service.rebuild(tokenText, 9L, 990L, new NoteInlineTokenMapping());
+
+        assertEquals("红门", result.getRebuiltText());
+        assertEquals(NoteInlineTokenReportEntry.ACTION_DEGRADED, result.getReports().get(0).getAction());
+        assertTrue(result.getReports().get(0).getReason().contains("缺记录名"),
+                "降级原因注明缺 n: " + result.getReports().get(0).getReason());
+        verify(noteNotelinkMapper, never()).insertNoteNotelink(any());
+        verify(noteNotelinkMapper, never()).updateNoteNotelinkCoordinates(any());
+    }
+
+    /** 降级原因分支：目标笔记不存在（LIKE 无候选）→ 降级 */
+    @Test
+    void testRebuild_nameFallback_noteMissing_degrades() {
+        when(noteNoteMapper.selectNoteNoteList(any(NoteNote.class))).thenReturn(Collections.emptyList());
+
+        String tokenText = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42"
+                + "&t=%E7%AC%94%E8%AE%B0X&n=%E6%BB%A1%E6%94%BB)";
+        NoteInlineTokenRebuildResult result = service.rebuild(tokenText, 9L, 990L, new NoteInlineTokenMapping());
+
+        assertEquals(NoteInlineTokenReportEntry.ACTION_DEGRADED, result.getReports().get(0).getAction());
+        assertTrue(result.getReports().get(0).getReason().contains("目标笔记不存在"));
+    }
+
+    /** 载荷畸形：非法 percent 序列（%zz）→ parseQuery 失败 → 降级 */
+    @Test
+    void testRebuild_malformedPercentEncoding_degrades() {
+        String tokenText = "[红门](rainote://semantic?link=%zz&note=7)";
+
+        NoteInlineTokenRebuildResult result = service.rebuild(tokenText, 9L, 990L, new NoteInlineTokenMapping());
+
+        assertEquals("红门", result.getRebuiltText());
+        assertEquals(NoteInlineTokenReportEntry.ACTION_DEGRADED, result.getReports().get(0).getAction());
+        assertTrue(result.getReports().get(0).getReason().contains("畸形"));
+    }
+
+    /** 字面逃逸边界：双反斜杠前缀（\\）= 转义的反斜杠，其后令牌应正常解析 */
+    @Test
+    void testParse_doubleBackslashPrefix_tokenParsed() {
+        String text = "\\\\[甲](rainote://semantic?link=1)";
+
+        List<NoteInlineToken> tokens = service.parse(text);
+
+        assertEquals(1, tokens.size(), "双反斜杠=转义的反斜杠，令牌应被解析");
+    }
+
+    /** 跨块去重：5 参重载共享页内锚点 id 集合，跨块重复 id 均降级 */
+    @Test
+    void testRebuild_crossBlockPageAnchorDedup() {
+        java.util.Set<String> seenIds = new java.util.HashSet<>();
+        String token1 = "[一](rainote://anchor?id=sec-1&title=A)";
+        String token2 = "[二](rainote://anchor?id=sec-1&title=B)";
+
+        NoteInlineTokenRebuildResult first = service.rebuild(token1, 9L, 880L, null, seenIds);
+        NoteInlineTokenRebuildResult second = service.rebuild(token2, 9L, 881L, null, seenIds);
+
+        assertTrue(first.getRebuiltText().contains("<c id=\"sec-1\">一</c>"), "首块正常还原");
+        assertEquals("二", second.getRebuiltText(), "次块同 id 降级为纯文本");
+        assertEquals(NoteInlineTokenReportEntry.ACTION_DEGRADED, second.getReports().get(0).getAction());
     }
 }
