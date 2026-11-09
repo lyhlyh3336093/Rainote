@@ -246,7 +246,6 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
     private void collectUriTokens(String rawText, List<NoteInlineToken> tokens) {
         String text = org.jsoup.parser.Parser.unescapeEntities(rawText, false);
         Matcher matcher = URI_TOKEN_PATTERN.matcher(text);
-        int lastEnd = 0;
         while (matcher.find()) {
             // 令牌起点前一个字符是未转义的反斜杠 → 字面逃逸，跳过
             int start = matcher.start();
