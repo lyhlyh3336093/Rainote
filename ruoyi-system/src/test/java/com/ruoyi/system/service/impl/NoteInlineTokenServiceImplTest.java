@@ -60,18 +60,15 @@ class NoteInlineTokenServiceImplTest {
                 "空 link/column 属性应省略参数，实际: " + out);
     }
 
-    /** 场景3：query 值 percent-encoding（中文与特殊字符） */
+    /** 场景3：query 值 percent-encoding（空格 → %20、+ → %2B，RFC 3986 而非表单编码） */
     @Test
     void testSerialize_percentEncoding() {
-        String html = "<a data-type=\"semantic\" data-link-id=\"100\" data-source-id=\"7\""
-                + " data-block-id=\"88\" data-table-id=\"3\" data-record-id=\"42\""
-                + " data-column-id=\"25\">[关键词 A+B]</a>";
+        String html = "正文<c id=\"kw\">关键词 A+B</c>结尾";
 
         String out = service.serialize(html);
 
-        // 空格 → %20，+ → %2B（RFC 3986，而非表单编码的 +）
-        assertTrue(out.contains("(rainote://semantic?link=100&amp;note=7&amp;block=88&amp;table=3&amp;record=42&amp;column=25)"),
-                "载荷 id 不受编码影响，实际: " + out);
+        assertTrue(out.contains("title=%E5%85%B3%E9%94%AE%E8%AF%8D%20A%2BB"),
+                "query 值中空格应编码为 %20、+ 应编码为 %2B，实际: " + out);
     }
 
     /** 场景4：页面导航锚点转写（自包含 id + title） */

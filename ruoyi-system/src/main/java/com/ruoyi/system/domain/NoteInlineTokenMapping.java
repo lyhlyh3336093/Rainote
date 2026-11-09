@@ -26,7 +26,7 @@ public class NoteInlineTokenMapping {
     }
 
     /** 解析单个 id：映射命中返回新 id；映射中无此 id 返回 null（不可解析） */
-    public Long resolve(Map<Long, Long> map, String oldId) {
+    public static Long resolve(Map<Long, Long> map, String oldId) {
         if (oldId == null || oldId.isEmpty()) {
             return null;
         }

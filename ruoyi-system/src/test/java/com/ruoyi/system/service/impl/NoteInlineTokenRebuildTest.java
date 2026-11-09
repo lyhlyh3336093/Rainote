@@ -203,8 +203,10 @@ class NoteInlineTokenRebuildTest {
         assertEquals(NoteInlineTokenReportEntry.ACTION_RELOCATED, report.getAction());
         assertTrue(report.getReason().contains("笔记X") && report.getReason().contains("满攻"),
                 "溯源条目含匹配键: " + report.getReason());
-        assertTrue(report.getReason().contains("未重连") || report.getReason().contains("名称回退"),
-                "条目注明重定位语义: " + report.getReason());
+        assertTrue(report.getReason().contains("未重连"),
+                "条目注明列/单元格未重连: " + report.getReason());
+        assertEquals(990L, report.getBlockId(), "报告条目含块定位");
+        assertNotNull(report.getTokenText(), "报告条目含令牌原文");
     }
 
     // ============ AE4：名称歧义 → 降级 DEGRADED，主体不受影响 ============
@@ -219,9 +221,9 @@ class NoteInlineTokenRebuildTest {
         n2.setTitle("笔记X");
         when(noteNoteMapper.selectNoteNoteList(any(NoteNote.class))).thenReturn(Arrays.asList(n1, n2));
 
-        // t=笔记X → %E7%AC%94%E8%AE%B0X
+        // t 与 n 均必填（缺 n 即降级）；歧义场景补全 n 使其到达笔记名歧义判定
         String tokenText = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42"
-                + "&t=%E7%AC%94%E8%AE%B0X)";
+                + "&t=%E7%AC%94%E8%AE%B0X&n=%E6%BB%A1%E6%94%BB)";
         NoteInlineTokenRebuildResult result = service.rebuild(tokenText, 9L, 990L, new NoteInlineTokenMapping());
 
         assertEquals("红门", result.getRebuiltText(), "降级为纯文本（保留可读文本，剥离令牌外壳）");
@@ -328,5 +330,128 @@ class NoteInlineTokenRebuildTest {
         NoteInlineTokenRebuildResult result = service.rebuild(plain, 9L, 990L, null);
         assertEquals(plain, result.getRebuiltText());
         assertTrue(result.getReports().isEmpty());
+    }
+
+    // ============ 评审修复验证：实体保真 / 幂等 / 字面逃逸 / 缓存 / 容错匹配 ============
+
+    /** F2：rebuild 非令牌段的 HTML 实体必须保持转义——被转义文本不得还原为活标记 */
+    @Test
+    void testRebuild_entityPreservation_nonTokenSegments() {
+        stubIdPathResolution(9000L);
+        when(noteNotelinkMapper.selectNoteNotelinkById(100L)).thenReturn(null);
+
+        // 非令牌段含被转义的 script 标签（块文本中的字面形态）
+        String text = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42&column=25)"
+                + "&lt;script&gt;破坏&lt;/script&gt;结尾";
+        NoteInlineTokenRebuildResult result = service.rebuild(text, 70L, 880L, sameInstanceMapping());
+
+        String out = result.getRebuiltText();
+        assertTrue(out.contains("&lt;script&gt;"), "实体必须保持转义: " + out);
+        assertFalse(out.contains("<script>"), "不得出现活标记: " + out);
+        assertTrue(out.contains("data-link-id=\"100\""), "令牌正常重建");
+    }
+
+    /** F4：同一正文重复 rebuild 幂等——第二次进入按原 id upsert，不插重复行 */
+    @Test
+    void testRebuild_idempotent_secondPassUpsertsSameRow() {
+        stubIdPathResolution(9000L);
+        NoteNotelink existing = new NoteNotelink();
+        existing.setId(100L);
+        existing.setNoteId(70L);
+        // 第一次进入：行不存在（按原 id 恢复插入）；第二次进入：行已存在且同源 → 幂等 upsert
+        when(noteNotelinkMapper.selectNoteNotelinkById(100L)).thenReturn(null, existing);
+
+        String tokenText = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42&column=25)";
+        NoteInlineTokenRebuildResult first = service.rebuild(tokenText, 70L, 880L, sameInstanceMapping());
+        NoteInlineTokenRebuildResult second =
+                service.rebuild(first.getRebuiltText(), 70L, 880L, sameInstanceMapping());
+
+        assertTrue(second.getRebuiltText().contains("data-link-id=\"100\""), "二次重建行 id 不变");
+        verify(noteNotelinkMapper, times(2)).updateNoteNotelinkCoordinates(any(NoteNotelink.class));
+        verify(noteNotelinkMapper, never()).insertNoteNotelink(any());
+    }
+
+    /** F5：serialize 的 t/n 可读标识富化 + run 级缓存——两枚同目标锚点只查一次库 */
+    @Test
+    void testSerialize_tnEnrichment_cachedPerRun() {
+        NoteDwtable table = new NoteDwtable();
+        table.setId(3L);
+        table.setNoteId(2L);
+        when(noteDwtableMapper.selectNoteDwtableById(3L)).thenReturn(table);
+        NoteNote note = new NoteNote();
+        note.setId(2L);
+        note.setTitle("笔记X");
+        when(noteNoteMapper.selectNoteNoteById(2L)).thenReturn(note);
+        NoteRecord record = new NoteRecord();
+        record.setId(42L);
+        record.setName("满攻");
+        when(noteRecordMapper.selectNoteRecordById(42L)).thenReturn(record);
+
+        String anchor = "<a data-type=\"semantic\" data-link-id=\"100\" data-source-id=\"7\""
+                + " data-block-id=\"88\" data-table-id=\"3\" data-record-id=\"42\">[甲]</a>";
+        String html = anchor + anchor.replace("[甲]", "[乙]");
+        String out = service.serialize(html);
+
+        // t=笔记X → %E7%AC%94%E8%AE%B0X；n=满攻 → %E6%BB%A1%E6%94%BB（HTML 语境 &amp;）
+        assertTrue(out.contains("t=%E7%AC%94%E8%AE%B0X&amp;n=%E6%BB%A1%E6%94%BB"),
+                "两枚令牌均富化 t/n: " + out);
+        verify(noteDwtableMapper, times(1)).selectNoteDwtableById(3L);
+        verify(noteNoteMapper, times(1)).selectNoteNoteById(2L);
+        verify(noteRecordMapper, times(1)).selectNoteRecordById(42L);
+    }
+
+    /** F3：字面逃逸写入侧——正文中的字面 rainote:// 被 serialize 逃逸、rebuild 后保持字面 */
+    @Test
+    void testSerialize_literalEscape_roundTrip() {
+        stubIdPathResolution(9000L);
+        when(noteNotelinkMapper.selectNoteNotelinkById(100L)).thenReturn(null);
+
+        String html = "<a data-type=\"semantic\" data-link-id=\"100\" data-source-id=\"7\""
+                + " data-block-id=\"88\" data-table-id=\"3\" data-record-id=\"42\">[甲]</a>"
+                + "格式示例 rainote://semantic?link=9 说明";
+
+        String serialized = service.serialize(html);
+        // 字面出现被逃逸，令牌本体不被逃逸
+        assertTrue(serialized.contains("\\rainote://semantic?link=9"),
+                "字面出现应补反斜杠前缀: " + serialized);
+        assertTrue(serialized.contains("(rainote://semantic?link=100"), "令牌本体不被逃逸");
+
+        NoteInlineTokenRebuildResult result =
+                service.rebuild(serialized, 70L, 880L, sameInstanceMapping());
+        assertTrue(result.getRebuiltText().contains("\\rainote://semantic?link=9"),
+                "rebuild 后字面出现保持逃逸形态: " + result.getRebuiltText());
+        assertTrue(result.getRebuiltText().contains("data-link-id=\"100\""), "令牌正常重建");
+        assertEquals(1, result.getReports().size(), "全量处置清单：仅语义令牌一条（字面逃逸出现不产条目）");
+    }
+
+    /** F1：名称回退容错基线——LIKE 超集候选经应用层收口：唯一前缀命中即重定位，精确命中优先 */
+    @Test
+    void testRebuild_nameFallback_prefixTolerance() {
+        // LIKE 返回超集候选"笔记X续篇"（非精确命中）——唯一前缀层命中 → RELOCATED
+        NoteNote superset = new NoteNote();
+        superset.setId(2L);
+        superset.setTitle("笔记X续篇");
+        when(noteNoteMapper.selectNoteNoteList(any(NoteNote.class)))
+                .thenReturn(Collections.singletonList(superset));
+        NoteDwtable table = new NoteDwtable();
+        table.setId(30L);
+        table.setNoteId(2L);
+        when(noteDwtableMapper.selectNoteDwtableList(any())).thenReturn(Collections.singletonList(table));
+        when(noteDwtableMapper.selectNoteDwtableById(30L)).thenReturn(table);
+        NoteRecord record = new NoteRecord();
+        record.setId(420L);
+        record.setName("满攻");
+        when(noteRecordMapper.selectNoteRecordList(any())).thenReturn(Collections.singletonList(record));
+        when(noteNotelinkMapper.selectNoteNotelinkById(100L)).thenReturn(null);
+
+        String tokenText = "[红门](rainote://semantic?link=100&note=7&block=88&table=3&record=42"
+                + "&t=%E7%AC%94%E8%AE%B0X&n=%E6%BB%A1%E6%94%BB)";
+        NoteInlineTokenRebuildResult result = service.rebuild(tokenText, 9L, 990L, new NoteInlineTokenMapping());
+
+        assertEquals(NoteInlineTokenReportEntry.ACTION_RELOCATED, result.getReports().get(0).getAction(),
+                "唯一前缀命中按容错基线重定位");
+        ArgumentCaptor<NoteNotelink> captor = ArgumentCaptor.forClass(NoteNotelink.class);
+        verify(noteNotelinkMapper).updateNoteNotelinkCoordinates(captor.capture());
+        assertEquals(420L, captor.getValue().getLinkRecordId());
     }
 }
