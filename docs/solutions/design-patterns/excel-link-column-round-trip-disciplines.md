@@ -59,6 +59,8 @@ tags: [excel-import, csv-read-modify-write, dual-track, notelink, link-re-pointi
 - `_ID` 命中前先做**归属校验**（`linkColumnId`==本列、`linkDwTableId`==本表），不匹配按未命中走名称回退——堵越权改写与旧版导出文件（`_ID` 曾是笔记 id）撞行错配。
 - `blockId` 是源笔记侧锚点，不受本表重建影响，ID 命中时按原行恢复；仅名称回退新建行时降级为 null。`linkNoteId` 写规范值（本表归属笔记），COALESCE 兜底只用于查询历史行。
 
+> **姊妹场景**：笔记正文行内引用（语义锚点/页内导航锚点的通用序列化）遵循同一组纪律（行 id 保活、ID 优先/名称回退、降级+报告），但实现分叉为共享服务 serialize/parse/rebuild 而非 Excel 双列——见 `docs/solutions/architecture-patterns/inline-reference-token-serialization.md`（含名称回退应用层收口、实体保真、幂等归属校验的正文侧守则）。
+
 ## Why This Matters
 
 每条纪律都对应一类**不可逆或不可见**的损坏：子串误替换静默改错数据（id 3→13）；位置错位静默错链（不进失败清单）；属性扫描漏捕让用户数据"陪葬"；互指破坏让 AE 自身的验收断言失效；行 id 变更断掉正文锚点且测不出（mock 单测必绿）。这类 bug 在小 id、良构文件的单元测试里全部隐形。
