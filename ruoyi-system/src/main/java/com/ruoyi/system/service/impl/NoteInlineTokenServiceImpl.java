@@ -252,7 +252,6 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
             if (start > 0 && text.charAt(start - 1) == '\\' && !isEscapedBackslash(text, start - 1)) {
                 continue;
             }
-            lastEnd = matcher.end();
             String readable = unescapeReadable(matcher.group(1));
             String type = matcher.group(2);
             String query = matcher.group(3);
@@ -265,6 +264,7 @@ public class NoteInlineTokenServiceImpl implements NoteInlineTokenService {
             tokens.add(token);
         }
     }
+
 
     /** 判断 text[pos] 的反斜杠自身是否被转义（偶数个连续反斜杠结尾则为真转义） */
     private boolean isEscapedBackslash(String text, int pos) {
