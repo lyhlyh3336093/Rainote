@@ -111,7 +111,8 @@ public final class ExcelColumnMatcher
      *       连续与否均收集）的分片按序号升序合并为一张逻辑表——表头取序号最小的分片，
      *       行数据按序号升序拼接；合并前后置校验：各分片表头须与首分片完全一致（含列数与顺序，
      *       不一致抛 {@link ServiceException} 含分片 sheet 名）、合并后总行数不得超
-     *       {@code ExcelWorkbookReader.MAX_ROWS}（超出抛 {@link ServiceException} 提示分批导入）；
+     *       配置的单表行数上限（缺省 {@code ExcelWorkbookReader.MAX_ROWS}，excel.import.maxRows
+     *       可覆盖；超出抛 {@link ServiceException} 提示分批导入）；
      *       期望名生成时发生 31 字符截断（序号后缀被破坏）的序号不参与识别
      *       （导出端该形态产物本身不可达，避免不同序号截断同名导致误识别）；</li>
      *   <li>两者皆无 → 抛 {@link ServiceException}（消息含目标表名与已有 sheet 名清单；
@@ -124,6 +125,17 @@ public final class ExcelColumnMatcher
      * @throws ServiceException 无工作表、表名为空或两者皆无匹配（中文消息）
      */
     public static SheetSelection selectSheet(List<ParsedSheet> sheets, String tableName)
+    {
+        return selectSheet(sheets, tableName, ExcelWorkbookReader.MAX_ROWS);
+    }
+
+    /**
+     * 带可配置行数上限的选定入口（生产路径：上限来自 excel.import.maxRows 配置）。
+     * 行为与 {@link #selectSheet(List, String)} 一致，仅分片合并总行数上限可注入。
+     *
+     * @param maxRows 单表数据行数上限（分片合并后总行数同样受此约束）
+     */
+    public static SheetSelection selectSheet(List<ParsedSheet> sheets, String tableName, int maxRows)
     {
         if (sheets == null || sheets.isEmpty())
         {
@@ -217,11 +229,11 @@ public final class ExcelColumnMatcher
                 mergedRows.addAll(shard.getRows());
                 used.add(shard.getSheetName());
             }
-            // 分片合并总行数上限：per-sheet 50000 检查不覆盖合并后的乘积放大
-            if (mergedRows.size() > ExcelWorkbookReader.MAX_ROWS)
+            // 分片合并总行数上限：per-sheet 检查不覆盖合并后的乘积放大
+            if (mergedRows.size() > maxRows)
             {
                 throw new ServiceException("分片工作表合并后共 " + mergedRows.size() + " 行数据，超过单表行数上限 "
-                        + ExcelWorkbookReader.MAX_ROWS + " 行，请分批导入");
+                        + maxRows + " 行，请分批导入");
             }
             Set<ParsedSheet> usedSheets = Collections.newSetFromMap(new IdentityHashMap<ParsedSheet, Boolean>());
             usedSheets.addAll(shards.values());

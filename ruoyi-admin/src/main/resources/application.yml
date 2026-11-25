@@ -110,6 +110,14 @@ token:
     # 令牌有效期（默认30分钟）
     expireTime: 3000
 
+# 多维表格 Excel 导入限制配置
+excel:
+  import:
+    # 单个导入文件大小上限（支持 10MB / 512KB 等写法；前端上传预检经 /system/dwtable/excelImportLimits 同步）
+    maxFileSize: 10MB
+    # 单工作表行数上限（含表头行）
+    maxRows: 50000
+
 # GLM AI聊天配置
 glm:
     # API密钥（占位符，明文存放在 application-local.yml，该文件已 gitignore）

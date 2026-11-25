@@ -37,6 +37,7 @@ import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.system.agent.annotation.AgentOperation;
 import com.ruoyi.system.agent.annotation.AgentParam;
 import com.ruoyi.system.agent.security.AgentOwnershipChecker;
+import com.ruoyi.system.config.ExcelImportProperties;
 import com.ruoyi.system.domain.NoteColumn;
 import com.ruoyi.system.domain.NoteDwtable;
 import com.ruoyi.system.domain.NoteDwtableItem;
@@ -235,6 +236,10 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
     @Autowired
     private VipService vipService;
 
+    /** Excel 导入限制配置（excel.import：单文件大小上限 / 单表行数上限，可外置调整） */
+    @Autowired
+    private ExcelImportProperties excelImportProperties;
+
     /**
      * 自注入代理引用：导入入口（非事务前置段）完成后经代理进入 {@code @Transactional}
      * 写入段（同类自调用不经代理，事务由本字段承载；注入具体类依赖 CGLIB 代理，
@@ -259,7 +264,7 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
      * <ul>
      *   <li>文件来源：LLM 无法提供二进制内容，{@code filePath} 须为 {@code /common/upload}
      *       上传返回的 {@code fileName}（{@code /profile/upload/...} 路径），服务端从磁盘读取
-     *       （路径解析限定 profile/upload 根内，防穿越；大小超 {@link ExcelWorkbookReader#MAX_FILE_SIZE} 拒绝）；</li>
+     *       （路径解析限定 profile/upload 根内，防穿越；大小超 excel.import.maxFileSize 配置上限拒绝）；</li>
      *   <li>缺参语义：先复用预检管线（同请求内预检即导入，指纹天然一致），基础列缺参
      *       （缺值/类型违规）仅当 {@code columnValues} 覆盖全部时才执行导入，
      *       否则<b>零写入</b>返回结构化缺参清单——LLM 将清单呈现给用户，用户在对话中
@@ -489,9 +494,9 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
     /**
      * 读取服务器上传文件为 {@link MultipartFile}：限定 {@code /profile/upload/} 前缀，
      * 解析到 profile/upload 根目录内（normalize 后 startsWith 校验，防目录穿越），
-     * 大小超 {@link ExcelWorkbookReader#MAX_FILE_SIZE} 先拒绝（防大文件读入内存）。
+     * 大小超 excel.import.maxFileSize 配置上限先拒绝（防大文件读入内存）。
      */
-    private static MultipartFile readUploadedFile(String filePath)
+    private MultipartFile readUploadedFile(String filePath)
     {
         if (filePath == null || filePath.trim().isEmpty())
         {
@@ -514,9 +519,11 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
         }
         try
         {
-            if (Files.size(target) > ExcelWorkbookReader.MAX_FILE_SIZE)
+            long maxFileSizeBytes = excelImportProperties.getMaxFileSizeBytes();
+            if (Files.size(target) > maxFileSizeBytes)
             {
-                throw new ServiceException("导入失败：文件大小超过上限 10MB");
+                throw new ServiceException("导入失败：文件大小超过上限 "
+                        + ExcelWorkbookReader.formatFileSize(maxFileSizeBytes));
             }
             return new ByteArrayMultipartFile(target.getFileName().toString(), Files.readAllBytes(target));
         }
@@ -524,6 +531,17 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
         {
             throw new ServiceException("导入失败：读取上传文件失败，请重试");
         }
+    }
+
+    /**
+     * 按配置上限解析 Excel 工作簿：文件大小上限取 excel.import.maxFileSize、
+     * 行数上限取 excel.import.maxRows（列数/单元格总数仍用内置内存上界常量）。
+     */
+    private List<ParsedSheet> parseWorkbook(MultipartFile file)
+    {
+        return ExcelWorkbookReader.parse(file, excelImportProperties.getMaxFileSizeBytes(),
+                excelImportProperties.getMaxRows(), ExcelWorkbookReader.MAX_COLS,
+                ExcelWorkbookReader.MAX_TOTAL_CELLS);
     }
 
     /**
@@ -698,8 +716,9 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
         // 先算指纹（getBytes），再解析（getInputStream）——Tomcat multipart 对
         // getInputStream 后再 getBytes 在某些配置下失败（真实 HTTP 才触发，单测 mock 无法覆盖）
         ExcelImportPrecheckResult.FileFingerprint fp = fingerprint(file);
-        List<ParsedSheet> sheets = ExcelWorkbookReader.parse(file);
-        SheetSelection selection = ExcelColumnMatcher.selectSheet(sheets, dwtable.getName());
+        List<ParsedSheet> sheets = parseWorkbook(file);
+        SheetSelection selection = ExcelColumnMatcher.selectSheet(sheets, dwtable.getName(),
+                excelImportProperties.getMaxRows());
         verifyNonBlankHeaders(selection);
 
         NoteColumn query = new NoteColumn();
@@ -2061,8 +2080,9 @@ public class NoteDwtableExcelImportServiceImpl implements INoteDwtableExcelImpor
     private ImportPlan buildImportPlan(Long noteId, Long dwtableId, Long userId, NoteDwtable dwtable,
             MultipartFile file, ExcelImportParams params)
     {
-        List<ParsedSheet> sheets = ExcelWorkbookReader.parse(file);
-        SheetSelection selection = ExcelColumnMatcher.selectSheet(sheets, dwtable.getName());
+        List<ParsedSheet> sheets = parseWorkbook(file);
+        SheetSelection selection = ExcelColumnMatcher.selectSheet(sheets, dwtable.getName(),
+                excelImportProperties.getMaxRows());
         verifyNonBlankHeaders(selection);
 
         NoteColumn query = new NoteColumn();

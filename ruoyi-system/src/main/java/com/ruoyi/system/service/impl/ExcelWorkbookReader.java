@@ -46,10 +46,10 @@ public final class ExcelWorkbookReader
 {
     private static final Logger log = LoggerFactory.getLogger(ExcelWorkbookReader.class);
 
-    /** 单个导入文件大小上限：10MB（R3） */
+    /** 单个导入文件大小上限：10MB（R3，缺省值；可通过 excel.import.maxFileSize 配置覆盖） */
     public static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
 
-    /** 单工作表行数上限（含表头行，R3/R4） */
+    /** 单工作表行数上限（含表头行，R3/R4；缺省值，可通过 excel.import.maxRows 配置覆盖） */
     public static final int MAX_ROWS = 50000;
 
     /** 单行单元格列数上限（含表头行，R4） */
@@ -73,6 +73,37 @@ public final class ExcelWorkbookReader
     }
 
     /**
+     * 文件大小人类可读格式化（B/KB/MB/GB，整数值不带小数，非整数值保留 1 位小数），
+     * 供大小上限报错文案与限制查询端点展示使用。
+     */
+    public static String formatFileSize(long bytes)
+    {
+        if (bytes >= 1024L * 1024 * 1024)
+        {
+            return trimSize(bytes / (1024.0 * 1024 * 1024)) + "GB";
+        }
+        if (bytes >= 1024L * 1024)
+        {
+            return trimSize(bytes / (1024.0 * 1024)) + "MB";
+        }
+        if (bytes >= 1024)
+        {
+            return trimSize(bytes / 1024.0) + "KB";
+        }
+        return bytes + "B";
+    }
+
+    /** 整数去掉小数部分（10.0 → "10"，10.5 → "10.5"） */
+    private static String trimSize(double value)
+    {
+        if (value == Math.floor(value))
+        {
+            return String.valueOf((long) value);
+        }
+        return String.format("%.1f", value);
+    }
+
+    /**
      * 解析 MultipartFile 为全部 sheet 的表头与数据行。
      *
      * @param file 上传的 Excel 文件
@@ -81,7 +112,32 @@ public final class ExcelWorkbookReader
      */
     public static List<ParsedSheet> parse(MultipartFile file)
     {
-        return parse(file, MAX_ROWS, MAX_COLS);
+        return parse(file, MAX_FILE_SIZE, MAX_ROWS, MAX_COLS, MAX_TOTAL_CELLS);
+    }
+
+    /**
+     * 带可配置大小/行上限的解析入口（生产路径：上限来自 excel.import 配置，ExcelImportProperties 注入）。
+     *
+     * @param file         上传的 Excel 文件
+     * @param maxFileSize  单个导入文件大小上限（字节）
+     * @param maxRows      单 sheet 行数上限（含表头行）
+     * @param maxCols      单行列数上限（含表头行）
+     * @param maxTotalCells 单 sheet 单元格总数上限（含表头行）
+     * @return 同 {@link #parse(MultipartFile)}
+     * @throws ServiceException 同 {@link #parse(MultipartFile)}
+     */
+    public static List<ParsedSheet> parse(MultipartFile file, long maxFileSize, int maxRows, int maxCols,
+            long maxTotalCells)
+    {
+        if (file == null)
+        {
+            throw new ServiceException("导入文件不能为空");
+        }
+        if (file.getSize() > maxFileSize)
+        {
+            throw new ServiceException("导入文件大小超过上限 " + formatFileSize(maxFileSize));
+        }
+        return parseRows(file, maxRows, maxCols, maxTotalCells);
     }
 
     /**
@@ -116,9 +172,17 @@ public final class ExcelWorkbookReader
         }
         if (file.getSize() > MAX_FILE_SIZE)
         {
-            throw new ServiceException("导入文件大小超过上限 10MB");
+            throw new ServiceException("导入文件大小超过上限 " + formatFileSize(MAX_FILE_SIZE));
         }
+        return parseRows(file, maxRows, maxCols, maxTotalCells);
+    }
 
+    /**
+     * 解析主体（tempFile 落盘 + WorkbookFactory 只读加载 + 逐 sheet 解析），
+     * 大小校验由入口重载完成后调用（parseRows 不再重复校验）。
+     */
+    private static List<ParsedSheet> parseRows(MultipartFile file, int maxRows, int maxCols, long maxTotalCells)
+    {
         Path tempFile = null;
         try
         {

@@ -276,7 +276,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useStore } from '../../stores/table';
 import { useFetch, useSortable } from '../../hooks';
 import { exportDwtable, type ExportFormat } from '@/api/export';
-import { importDwtable, precheckExcelImport, importExcelData } from '@/api/import';
+import { importDwtable, precheckExcelImport, importExcelData, getExcelImportLimits } from '@/api/import';
 import type { ExcelImportPrecheckResult, ExcelImportParamsPayload } from '@/api/import';
 import Related from './related/index.vue';
 import Form from './form/index.vue';
@@ -708,9 +708,10 @@ export default defineComponent({
         if (!isExcel && !name.endsWith('.sql') && !name.endsWith('.zip')) {
           return message.error('不支持的文件类型，仅支持 .sql / .zip / .xlsx');
         }
-        // 与后端 multipart max-file-size(10MB) 对齐的前端预检，避免超限后才收到全局异常
-        if (file.size > 10 * 1024 * 1024) {
-          return message.error('文件超过 10MB 上传上限，请分批导入');
+        // 与后端 excel.import 配置对齐的前端预检（限制经 excelImportLimits 端点下发），避免超限后才收到全局异常
+        const limits = await getExcelImportLimits();
+        if (file.size > limits.maxFileSizeBytes) {
+          return message.error(`文件超过 ${limits.maxFileSizeDisplay} 上传上限，请分批导入`);
         }
         const noteId = tableNoteId.value;
         if (!noteId) {

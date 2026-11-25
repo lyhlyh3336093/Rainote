@@ -69,6 +69,7 @@ import com.ruoyi.system.mapper.NoteNoteMapper;
 import com.ruoyi.system.mapper.NoteRecordMapper;
 import com.ruoyi.system.mapper.NoteViewMapper;
 import com.ruoyi.system.service.INoteRecordService;
+import com.ruoyi.system.config.ExcelImportProperties;
 import com.ruoyi.system.service.VipService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -176,6 +177,10 @@ class NoteDwtableExcelImportServiceImplTest
     /** VIP 高级列断言（U3）：放行态 mock（导入新建 21 列不因 VIP 门槛拦截测试用例） */
     @Mock
     private VipService vipService;
+
+    /** Excel 导入限制配置：真实实例经 @Spy 注入（缺省 10MB/50000 行，与生产默认一致） */
+    @Spy
+    private ExcelImportProperties excelImportProperties = new ExcelImportProperties();
 
     @InjectMocks
     private NoteDwtableExcelImportServiceImpl precheckService;

@@ -287,6 +287,58 @@ export interface ExcelImportParamsPayload {
 }
 
 /**
+ * Excel 导入限制（GET /system/dwtable/excelImportLimits 下发，前端上传预检用，
+ * 与后端 excel.import 配置同一来源，避免前后端各自硬编码漂移）
+ */
+export interface ExcelImportLimits {
+    /** 单文件大小上限（字节） */
+    maxFileSizeBytes: number;
+    /** 文件大小上限展示文案（如 10MB） */
+    maxFileSizeDisplay: string;
+    /** 单表行数上限（含表头行） */
+    maxRows: number;
+}
+
+/** 模块级缓存：限制在运行期内不变，取一次即可 */
+let cachedLimits: ExcelImportLimits | null = null;
+
+/**
+ * 获取 Excel 导入限制（模块级缓存）。
+ * 请求失败回退到缺省值（10MB / 50000 行，与后端默认配置一致），保证上传预检不因该接口异常被阻塞。
+ */
+export async function getExcelImportLimits(): Promise<ExcelImportLimits> {
+    if (cachedLimits) return cachedLimits;
+    const fallback: ExcelImportLimits = {
+        maxFileSizeBytes: 10 * 1024 * 1024,
+        maxFileSizeDisplay: '10MB',
+        maxRows: 50000,
+    };
+    try {
+        const token = cookie.get('token');
+        const response = await fetch(`${baseUrl}/system/dwtable/excelImportLimits`, {
+            headers: { Authorization: token },
+            credentials: 'include',
+        });
+        if (response.ok) {
+            const body = await response.json().catch(() => null);
+            const data = body?.data;
+            if (data && typeof data.maxFileSizeBytes === 'number' && data.maxFileSizeBytes > 0) {
+                cachedLimits = {
+                    maxFileSizeBytes: data.maxFileSizeBytes,
+                    maxFileSizeDisplay: data.maxFileSizeDisplay || fallback.maxFileSizeDisplay,
+                    maxRows:
+                        typeof data.maxRows === 'number' && data.maxRows > 0 ? data.maxRows : fallback.maxRows,
+                };
+                return cachedLimits;
+            }
+        }
+    } catch {
+        // 忽略网络/解析异常，走回退缺省值
+    }
+    return fallback;
+}
+
+/**
  * 导入 .sql / .zip 到目标多维表格。
  *
  * @param params noteId / dwtableId / file

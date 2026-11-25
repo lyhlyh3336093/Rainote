@@ -28,6 +28,7 @@ import com.ruoyi.common.enums.LimitType;
 import com.ruoyi.common.exception.ServiceException;
 import com.ruoyi.common.utils.SecurityUtils;
 import com.ruoyi.system.agent.security.AgentOwnershipChecker;
+import com.ruoyi.system.config.ExcelImportProperties;
 import com.ruoyi.system.domain.NoteDwtable;
 import com.ruoyi.system.domain.dto.ExcelImportPrecheckResult;
 import com.ruoyi.system.domain.dto.ParsedInsert;
@@ -37,6 +38,7 @@ import com.ruoyi.system.service.INoteDwtableExcelImportService;
 import com.ruoyi.system.service.INoteDwtableImportService;
 import com.ruoyi.system.service.impl.SqlInsertParser;
 import com.ruoyi.system.service.impl.ZipImportExtractor;
+import com.ruoyi.system.service.impl.ExcelWorkbookReader;
 import com.ruoyi.common.utils.poi.ExcelUtil;
 import com.ruoyi.common.core.page.TableDataInfo;
 
@@ -64,6 +66,9 @@ public class NoteDwtableController extends BaseController
 
     @Autowired
     private AgentOwnershipChecker agentOwnershipChecker;
+
+    @Autowired
+    private ExcelImportProperties excelImportProperties;
 
     /**
      * 查询多维表格数据表列表分页
@@ -285,6 +290,26 @@ public class NoteDwtableController extends BaseController
                 .importExcelData(noteId, dwtableId, file, params, userId);
         Map<String, Object> data = new HashMap<>();
         data.put("recordCount", recordCount);
+        return AjaxResult.success().put("data", data);
+    }
+
+    /**
+     * 获取 Excel 导入限制（前端上传预检用）
+     * <p>
+     * 返回 excel.import 配置的文件大小/行数上限，前端据此做上传前校验，
+     * 与后端实际限制保持同一来源，避免前后端各自硬编码漂移。
+     *
+     * @return data.maxFileSizeBytes 文件大小上限（字节）、data.maxFileSizeDisplay 展示文案、
+     *         data.maxRows 单表行数上限（含表头行）
+     */
+    @GetMapping("/excelImportLimits")
+    public AjaxResult excelImportLimits()
+    {
+        Map<String, Object> data = new HashMap<>();
+        data.put("maxFileSizeBytes", excelImportProperties.getMaxFileSizeBytes());
+        data.put("maxFileSizeDisplay",
+                ExcelWorkbookReader.formatFileSize(excelImportProperties.getMaxFileSizeBytes()));
+        data.put("maxRows", excelImportProperties.getMaxRows());
         return AjaxResult.success().put("data", data);
     }
 
